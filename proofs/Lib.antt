@@ -1,0 +1,40 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+from std.Path use ap, subst, sym, ◌∙◌
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements
+from Rattle.msgpack.crate.needs use body-loop-i-preserved-goal, decode-returns-clause-round_trip-goal
+from Rattle.msgpack.crate.proofs.RoundTrip use decode-encode
+
+pub mod RoundTrip
+
+pub ruleset default_tactic = (with_elements, append-nil, append_assoc)
+
+pub at-drop-add : (xs : List ℕ) (k i : ℕ) → get_elem? (drop k xs) i ≡ get_elem? xs (k + i)
+at-drop-add xs zero i = ap (λ j. get_elem? xs j) omega
+at-drop-add [] (suc k) i = refl
+at-drop-add (x ∷ xs) (suc k) i =
+    let shift : suc k + i ≡ suc (k + i) = omega in
+    at-drop-add xs k i ∙ ap (λ j. get_elem? (x ∷ xs) j) (sym shift)
+
+pub body-loop-i-preserved {𝓁} : body-loop-i-preserved-goal {𝓁}
+body-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let step = take_next (drop known.args.k known.args.rest.now) known.loop-i.i
+        (at-drop-add known.args.rest.now known.args.k known.loop-i.i ∙ known.element-rest.is) in
+    grind (step, inv.0, inv.1, inv.2)
+
+pub decode-returns-clause-round_trip {𝓁} : decode-returns-clause-round_trip-goal {𝓁}
+decode-returns-clause-round_trip known t bytes rest e i =
+    grind (known.decode_token.ensures.value, decode-encode t bytes rest e, i)

@@ -1,0 +1,206 @@
+-- MessagePack, as lists of bytes.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from native.List use get_or
+from RattleIntegers.Integer use negsuc
+from Rattle.msgpack.types use Token, Nil, Bool as Boolean, UInt, Int, Str, Bin, Array, Map
+
+-- ---- Big-endian numbers
+
+-- The low 16, 32 or 64 bits of `n`, most significant byte first.
+abbrev pub be2 : ℕ → List ℕ
+be2 n = [ n / 256 % 256, n % 256 ]
+
+abbrev pub be4 : ℕ → List ℕ
+be4 n = be2 (n / 65536) ++ be2 (n % 65536)
+
+abbrev pub be8 : ℕ → List ℕ
+be8 n = be4 (n / 4294967296) ++ be4 (n % 4294967296)
+
+-- Byte `i` of `xs`, or 0 past its end.
+abbrev pub byte : List ℕ → ℕ → ℕ
+byte xs i = get_or xs i 0
+
+-- The number in the first 2, 4 or 8 bytes of `xs`.
+abbrev pub u16 : List ℕ → ℕ
+u16 xs = byte xs 0 * 256 + byte xs 1
+
+abbrev pub u32 : List ℕ → ℕ
+u32 xs = u16 xs * 65536 + u16 (drop 2 xs)
+
+abbrev pub u64 : List ℕ → ℕ
+u64 xs = u32 xs * 4294967296 + u32 (drop 4 xs)
+
+-- ---- Encoding
+
+-- A non-negative integer, in its shortest form.
+abbrev pub uint : ℕ → List ℕ
+uint n =
+    cond (ltb n 128) [ n ]
+    (cond (ltb n 256) [ 204, n ]
+    (cond (ltb n 65536) (205 ∷ be2 n)
+    (cond (ltb n 4294967296) (206 ∷ be4 n)
+    (207 ∷ be8 n))))
+
+-- The negative integer -(m + 1), in its shortest form.
+abbrev pub negint : ℕ → List ℕ
+negint m =
+    cond (ltb m 32) [ 255 - m ]
+    (cond (ltb m 128) [ 208, 255 - m ]
+    (cond (ltb m 32768) (209 ∷ be2 (65535 - m))
+    (cond (ltb m 2147483648) (210 ∷ be4 (4294967295 - m))
+    (211 ∷ be8 (18446744073709551615 - m)))))
+
+-- The headers of a string, a byte array, an array and a map of `n` elements.
+abbrev pub str_header : ℕ → List ℕ
+str_header n =
+    cond (ltb n 32) [ 160 + n ]
+    (cond (ltb n 256) [ 217, n ]
+    (cond (ltb n 65536) (218 ∷ be2 n)
+    (219 ∷ be4 n)))
+
+abbrev pub bin_header : ℕ → List ℕ
+bin_header n =
+    cond (ltb n 256) [ 196, n ]
+    (cond (ltb n 65536) (197 ∷ be2 n)
+    (198 ∷ be4 n))
+
+abbrev pub array_header : ℕ → List ℕ
+array_header n =
+    cond (ltb n 16) [ 144 + n ]
+    (cond (ltb n 65536) (220 ∷ be2 n)
+    (221 ∷ be4 n))
+
+abbrev pub map_header : ℕ → List ℕ
+map_header n =
+    cond (ltb n 16) [ 128 + n ]
+    (cond (ltb n 65536) (222 ∷ be2 n)
+    (223 ∷ be4 n))
+
+-- `bytes`, if `n` is below `limit`.
+abbrev pub below : ℕ → ℕ → List ℕ → Option (List ℕ)
+below limit n bytes = cond (ltb n limit) (Some bytes) None
+
+-- A token's bytes, or `None` if it has no encoding: a string or byte array of 2^32 bytes or more.
+-- (The other `None` cases are values out of their Rattle type's range.)
+abbrev pub encode : Token → Option (List ℕ)
+encode Nil = Some [ 192 ]
+encode (Boolean b) = Some [ cond b 195 194 ]
+encode (UInt n) = below 18446744073709551616 n (uint n)
+encode (Int (pos n)) = below 9223372036854775808 n (uint n)
+encode (Int (negsuc m)) = below 9223372036854775808 m (negint m)
+encode (Str s) = below 4294967296 (length s) (str_header (length s) ++ s)
+encode (Bin s) = below 4294967296 (length s) (bin_header (length s) ++ s)
+encode (Array n) = below 4294967296 n (array_header n)
+encode (Map n) = below 4294967296 n (map_header n)
+
+-- What `encode` promises about its result and its output buffer.
+abbrev pub Wrote : Option (List ℕ) → Bool → List ℕ → List ℕ → Type 0
+Wrote (Some bytes) ok before after = (ok ≡ true) × (after ≡ before ++ bytes)
+Wrote None ok before after = (ok ≡ false) × (after ≡ before)
+
+-- ---- Decoding
+
+-- The `k`-byte big-endian number at the front of `xs`, for `k` of 1, 2, 4 or 8.
+abbrev pub be : ℕ → List ℕ → ℕ
+be k xs = cond (eqb k 1) (byte xs 0) (cond (eqb k 2) (u16 xs) (cond (eqb k 4) (u32 xs) (u64 xs)))
+
+-- The largest number of `k` bytes.
+abbrev pub top : ℕ → ℕ
+top k = cond (eqb k 1) 255 (cond (eqb k 2) 65535 (cond (eqb k 4) 4294967295 18446744073709551615))
+
+abbrev pub Width : ℕ → Type 0
+Width k = (eqb k 1 || eqb k 2 || eqb k 4 || eqb k 8) ≡ true
+
+-- That number, if `xs` has `k` bytes.
+abbrev pub number : ℕ → List ℕ → Option ℕ
+number k xs = cond (leb k (length xs)) (Some (be k xs)) None
+
+-- The `n` bytes after the first `k` of `xs`, if it has them.
+abbrev pub body : ℕ → ℕ → List ℕ → Option (List ℕ)
+body k n xs = cond (leb (k + n) (length xs)) (Some (take n (drop k xs))) None
+
+abbrev pub after_number : (ℕ → Token) → ℕ → Option ℕ → Option (Token × ℕ)
+after_number make k (Some n) = Some (make n, suc k)
+after_number make k None = None
+
+abbrev pub after_body : (List ℕ → Token) → ℕ → Option (List ℕ) → Option (Token × ℕ)
+after_body make used (Some bytes) = Some (make bytes, used)
+after_body make used None = None
+
+abbrev pub after_length : (List ℕ → Token) → ℕ → List ℕ → Option ℕ → Option (Token × ℕ)
+after_length make k rest (Some n) = after_body make (suc (k + n)) (body k n rest)
+after_length make k rest None = None
+
+-- A token whose value is the `k`-byte number after the marker. The count includes the marker.
+abbrev pub scalar : (ℕ → Token) → ℕ → List ℕ → Option (Token × ℕ)
+scalar make k rest = after_number make k (number k rest)
+
+-- A string or byte array whose length is the `k`-byte number after the marker.
+abbrev pub payload : (List ℕ → Token) → ℕ → List ℕ → Option (Token × ℕ)
+payload make k rest = after_length make k rest (number k rest)
+
+-- Two's complement, for a width whose largest number is `full` and whose sign bit is `half`.
+abbrev pub signed : ℕ → ℕ → ℕ → Token
+signed half full x = cond (ltb x half) (UInt x) (Int (negsuc (full - x)))
+
+abbrev pub text : Bool → List ℕ → Token
+text true bytes = Str bytes
+text false bytes = Bin bytes
+
+-- The token that starts with marker `b`, followed by `rest`.
+abbrev pub extended : ℕ → List ℕ → Option (Token × ℕ)
+extended b rest =
+    cond (eqb b 192) (Some (Nil, 1))
+    (cond (eqb b 194) (Some (Boolean false, 1))
+    (cond (eqb b 195) (Some (Boolean true, 1))
+    (cond (eqb b 196) (payload Bin 1 rest)
+    (cond (eqb b 197) (payload Bin 2 rest)
+    (cond (eqb b 198) (payload Bin 4 rest)
+    (cond (eqb b 204) (scalar UInt 1 rest)
+    (cond (eqb b 205) (scalar UInt 2 rest)
+    (cond (eqb b 206) (scalar UInt 4 rest)
+    (cond (eqb b 207) (scalar UInt 8 rest)
+    (cond (eqb b 208) (scalar (signed 128 255) 1 rest)
+    (cond (eqb b 209) (scalar (signed 32768 65535) 2 rest)
+    (cond (eqb b 210) (scalar (signed 2147483648 4294967295) 4 rest)
+    (cond (eqb b 211) (scalar (signed 9223372036854775808 18446744073709551615) 8 rest)
+    (cond (eqb b 217) (payload Str 1 rest)
+    (cond (eqb b 218) (payload Str 2 rest)
+    (cond (eqb b 219) (payload Str 4 rest)
+    (cond (eqb b 220) (scalar Array 2 rest)
+    (cond (eqb b 221) (scalar Array 4 rest)
+    (cond (eqb b 222) (scalar Map 2 rest)
+    (cond (eqb b 223) (scalar Map 4 rest)
+    None))))))))))))))))))))
+
+abbrev pub marker : ℕ → List ℕ → Option (Token × ℕ)
+marker b rest =
+    cond (ltb b 128) (Some (UInt b, 1))
+    (cond (ltb b 144) (Some (Map (b - 128), 1))
+    (cond (ltb b 160) (Some (Array (b - 144), 1))
+    (cond (ltb b 192) (after_body Str (suc (b - 160)) (body 0 (b - 160) rest))
+    (cond (leb 224 b) (Some (Int (negsuc (255 - b)), 1))
+    (extended b rest)))))
+
+-- The first token of `xs` and the number of bytes that it takes, or `None` if `xs` does not start
+-- with a whole token of the kinds above. Floats, extensions and the unused marker 193 give `None`.
+abbrev pub decode : List ℕ → Option (Token × ℕ)
+decode xs = cond (eqb (length xs) 0) None (marker (byte xs 0) (drop 1 xs))
+
+-- What decoding an encoded token gives back: the same token, except that a non-negative `Int` comes
+-- back as a `UInt`, since MessagePack writes both alike.
+abbrev pub normal : Token → Token
+normal Nil = Nil
+normal (Boolean b) = Boolean b
+normal (UInt n) = UInt n
+normal (Int (pos n)) = UInt n
+normal (Int (negsuc m)) = Int (negsuc m)
+normal (Str s) = Str s
+normal (Bin s) = Bin s
+normal (Array n) = Array n
+normal (Map n) = Map n

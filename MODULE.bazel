@@ -1,0 +1,3 @@
+module(name = "rattle_msgpack")
+
+bazel_dep(name = "rattle")

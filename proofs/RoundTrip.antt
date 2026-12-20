@@ -1,0 +1,109 @@
+-- Decoding what `encode` writes gives the token back.
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from native.List use drop_left, elements, get_elem?, get_or, lengths, take_left
+from std.List use append-nil, append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+from RattleIntegers.Integer use negsuc
+from Rattle.msgpack.types use Token, Nil, Bool as Boolean, UInt, Int, Str, Bin, Array, Map
+from Rattle.msgpack.specs use
+    be2, be4, be8, byte, u16, u32, u64, uint, negint, str_header, bin_header, array_header, map_header,
+    below, encode, be, number, body, after_number, after_body, after_length, scalar, payload, signed,
+    text, extended, marker, decode, normal
+
+pub uint-rt : (n : ℕ) (rest : List ℕ) → n < 18446744073709551616
+    → decode (uint n ++ rest) ≡ Some (UInt n, length (uint n))
+uint-rt n rest h = grind
+
+pub negint-rt : (m : ℕ) (rest : List ℕ) → m < 9223372036854775808
+    → decode (negint m ++ rest) ≡ Some (Int (negsuc m), length (negint m))
+negint-rt m rest h = grind
+
+pub array-rt : (n : ℕ) (rest : List ℕ) → n < 4294967296
+    → decode (array_header n ++ rest) ≡ Some (Array n, length (array_header n))
+array-rt n rest h = grind
+
+pub map-rt : (n : ℕ) (rest : List ℕ) → n < 4294967296
+    → decode (map_header n ++ rest) ≡ Some (Map n, length (map_header n))
+map-rt n rest h = grind
+
+str-fix : (s rest : List ℕ) → length s < 32
+    → decode ((str_header (length s) ++ s) ++ rest) ≡ Some (Str s, length (str_header (length s) ++ s))
+str-fix s rest h = grind (append_assoc, take_left, drop_left, lengths)
+
+str-8 : (s rest : List ℕ) → 32 ≤ length s → length s < 256
+    → decode ((str_header (length s) ++ s) ++ rest) ≡ Some (Str s, length (str_header (length s) ++ s))
+str-8 s rest h1 h2 = grind (append_assoc, take_left, drop_left, lengths)
+
+payload-rt : (make : List ℕ → Token) (k : ℕ) (h s rest : List ℕ) → length h ≡ k
+    → number k (h ++ (s ++ rest)) ≡ Some (length s)
+    → payload make k (h ++ (s ++ rest)) ≡ Some (make s, suc (k + length s))
+payload-rt make k h s rest hl hn =
+    let dropped : drop k (h ++ (s ++ rest)) ≡ s ++ rest = rw (← hl) (drop_left h (s ++ rest)) in
+    let taken : take (length s) (s ++ rest) ≡ s = take_left s rest in
+    grind (hn, dropped, taken, lengths)
+
+number-2 : (n : ℕ) (t : List ℕ) → n < 65536 → number 2 (be2 n ++ t) ≡ Some n
+number-2 n t h = grind
+
+number-4 : (n : ℕ) (t : List ℕ) → n < 4294967296 → number 4 (be4 n ++ t) ≡ Some n
+number-4 n t h = grind
+
+str-16 : (s rest : List ℕ) → 256 ≤ length s → length s < 65536
+    → decode ((str_header (length s) ++ s) ++ rest) ≡ Some (Str s, length (str_header (length s) ++ s))
+str-16 s rest h1 h2 =
+    let hdr : str_header (length s) ≡ 218 ∷ be2 (length s) = grind in
+    let dec : decode ((str_header (length s) ++ s) ++ rest) ≡ payload Str 2 (be2 (length s) ++ (s ++ rest)) =
+        grind (hdr, append_assoc) in
+    let got = payload-rt Str 2 (be2 (length s)) s rest refl (number-2 (length s) (s ++ rest) h2) in
+    grind (dec, got, hdr, lengths)
+
+str-32 : (s rest : List ℕ) → 65536 ≤ length s → length s < 4294967296
+    → decode ((str_header (length s) ++ s) ++ rest) ≡ Some (Str s, length (str_header (length s) ++ s))
+str-32 s rest h1 h2 =
+    let hdr : str_header (length s) ≡ 219 ∷ be4 (length s) = grind in
+    let dec : decode ((str_header (length s) ++ s) ++ rest) ≡ payload Str 4 (be4 (length s) ++ (s ++ rest)) =
+        grind (hdr, append_assoc) in
+    let got = payload-rt Str 4 (be4 (length s)) s rest refl (number-4 (length s) (s ++ rest) h2) in
+    grind (dec, got, hdr, lengths)
+
+pub str-rt : (s rest : List ℕ) → length s < 4294967296
+    → decode ((str_header (length s) ++ s) ++ rest) ≡ Some (Str s, length (str_header (length s) ++ s))
+str-rt s rest h =
+    let cases : (length s < 32) ⊎ ((32 ≤ length s) × (length s < 256)) ⊎ ((256 ≤ length s) × (length s < 65536)) ⊎ (65536 ≤ length s) = omega in
+    elim cases [
+      inl a ↦ str-fix s rest a
+    | inr b ↦ elim b [
+        inl c ↦ str-8 s rest c.0 c.1
+      | inr d ↦ elim d [ inl e ↦ str-16 s rest e.0 e.1 | inr f ↦ str-32 s rest f h ] ] ]
+
+pub bin-rt : (s rest : List ℕ) → length s < 4294967296
+    → decode ((bin_header (length s) ++ s) ++ rest) ≡ Some (Bin s, length (bin_header (length s) ++ s))
+bin-rt s rest h = grind (append_assoc, take_left, drop_left, lengths)
+
+below-some : (limit n : ℕ) (b bytes : List ℕ) → below limit n b ≡ Some bytes → (n < limit) × (b ≡ bytes)
+below-some limit n b bytes e = grind e
+
+-- The theorem: what `encode` writes, `decode` reads back, whatever follows it.
+pub decode-encode : (t : Token) (bytes rest : List ℕ) → encode t ≡ Some bytes
+    → decode (bytes ++ rest) ≡ Some (normal t, length bytes)
+decode-encode Nil bytes rest e = grind e
+decode-encode (Boolean b) bytes rest e = grind e
+decode-encode (UInt n) bytes rest e =
+    let got = below-some _ _ _ _ e in rw (← got.1) (uint-rt n rest got.0)
+decode-encode (Int (pos n)) bytes rest e =
+    let got = below-some _ _ _ _ e in rw (← got.1) (uint-rt n rest (omega only got.0))
+decode-encode (Int (negsuc m)) bytes rest e =
+    let got = below-some _ _ _ _ e in rw (← got.1) (negint-rt m rest got.0)
+decode-encode (Str s) bytes rest e =
+    let got = below-some _ _ _ _ e in rw (← got.1) (str-rt s rest got.0)
+decode-encode (Bin s) bytes rest e =
+    let got = below-some _ _ _ _ e in rw (← got.1) (bin-rt s rest got.0)
+decode-encode (Array n) bytes rest e =
+    let got = below-some _ _ _ _ e in rw (← got.1) (array-rt n rest got.0)
+decode-encode (Map n) bytes rest e =
+    let got = below-some _ _ _ _ e in rw (← got.1) (map-rt n rest got.0)

@@ -1,0 +1,16 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.msgpack.crate.given use body-given, push_bytes-given
+from RattleGenerated.Prelude use List, drop, length, take, ◌++◌, ◌+◌, ◌-◌, ◌≡◌, ◌≤◌, ℕ
+
+abbrev pub push_bytes {𝓁} : push_bytes-given {𝓁, _}
+push_bytes = record {
+  loop-b = λ now. now.out.old ++ now.b-iterator ≡ now.args.out.old ++ now.bytes.now;
+}
+
+abbrev pub body {𝓁} : body-given {𝓁, _}
+body = record {
+  loop-i = λ now. (now.bytes ≡ take now.i (drop now.k now.rest.now)) × (now.i ≤ now.n) × (now.k + now.n ≤ length now.rest.now);
+  loop-i-measure = λ now. now.n - now.i;
+}
